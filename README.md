@@ -10,6 +10,9 @@
 - Bugünkü orman ve son 7 günün özeti
 - Günlük hedef, 🔥 gün serisi ve tüm zamanların istatistikleri
 - Günün ormanını Grove kartı olarak paylaşma
+- İsteğe bağlı haftalık sıralama: madalyalar, ilk 25'in dışındaysan kendi sıran, takma ad değiştirme, hafta sonu geri sayımı
+- Otomatik takma ad denetimi (`moderation.js`): küfür, hakaret ve yetkili taklidi 10 dilde yakalanır; rakamla yazılan (0r0spu), harfleri ayrılan (s.i.k.t.i.r), benzer harfli (cyka) ve Türkçe ekli (aposiken) yazımlar da dahil. Uygun olmayan adlar herkese gizlenir ve ağaç adıyla (ör. "Söğüt 368") değiştirilir; Firestore kuralları da aynı adları sunucuda reddeder. Firebase AI Logic (Gemini) açılırsa yeni takma adlar yapay zekâya da sorulur.
+- Hazır Pomodoro süreleri (25/5, 50/10, 90/20) ve diğer pencerelerin üstünde duran mini sayaç (Chrome / Edge, bilgisayar)
 - Verileri yedekleme (dışa / içe aktarma)
 - 6 tema (Gündüz, Gece, Orman, Okyanus, Lavanta, Gün Batımı)
 - 10 dil: English, Türkçe, Deutsch, Español, Français, Italiano, Português, Русский, 日本語, 简体中文
@@ -18,7 +21,7 @@
 
 ## Gizlilik
 
-Grove hiçbir kişisel veri toplamaz. Tüm veriler yalnızca tarayıcının yerel depolamasında (localStorage) tutulur.
+Grove hiçbir kişisel veri toplamaz. Tüm veriler yalnızca tarayıcının yerel depolamasında (localStorage) tutulur. İsteğe bağlı sıralamaya katılırsan sadece takma adın, o haftaki odak süren ve ağaç sayın Firebase'de saklanır (bkz. `privacy.html`).
 
 ## Çalıştırma
 
@@ -39,9 +42,12 @@ Depo ayarlarında **Settings → Pages → Branch: main / (root)** seçip kaydet
 |---|---|
 | `index.html` | Uygulamanın tamamı (HTML, CSS, JS) |
 | `lang.js` | 10 dilin arayüz metinleri |
+| `extras.js` | Ayarlar paneli, mola oyunu, sıralama, çalışma programı, geçmiş, mini sayaç |
+| `moderation.js` | Takma ad denetimi ve yedek ağaç adları |
+| `firestore.rules` | Sıralamanın sunucu kuralları |
 | `manifest.webmanifest` | PWA bilgileri |
 | `sw.js` | Çevrimdışı çalışma için service worker |
 | `icons/` | Uygulama ikonları |
 | `fonts/` | Azeret Mono ve Instrument Sans yazı tipleri (SIL Open Font License) |
 
-Sürüm 1.2.0
+Sürüm 1.5.0

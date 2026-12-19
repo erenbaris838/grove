@@ -1,11 +1,12 @@
 // Grove service worker: caches the app so it works offline.
-const CACHE = 'grove-v1.4.0';
+const CACHE = 'grove-v1.5.0';
 const PHOTOS = 'grove-photos';
 const ASSETS = [
   './',
   'index.html',
   'lang.js',
   'extras.js',
+  'moderation.js',
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-192.png',

@@ -1,16 +1,34 @@
 rules_version = '2';
-// Grove weekly leaderboard. Each player can only write their own entry, and the
-// server refuses more focus time than has really passed since the last update.
+// Grove weekly leaderboard. Each player can only write their own entry, the server refuses more focus time
+// than has really passed since the last update, and it refuses rude nicknames, also when they are hidden
+// with numbers for letters (0r0spu), Turkish letters, dots, dashes or spaces between the letters.
+// (The app checks nicknames more closely before they are sent and hides any unsuitable one it is shown.)
 service cloud.firestore {
   match /databases/{db}/documents {
     match /lb/{week}/players/{uid} {
+      // lower case, Turkish and look-alike letters folded, digits read as letters, separators removed (ı kept)
+      function fold(n) {
+        return n.lower()
+          .replace('\\x{0307}', '').replace('ş', 's').replace('ç', 'c').replace('ğ', 'g').replace('ö', 'o').replace('ü', 'u')
+          .replace('[âà]', 'a').replace('[îí]', 'i').replace('[ûú]', 'u').replace('[éè]', 'e')
+          .replace('0', 'o').replace('1', 'i').replace('3', 'e').replace('4', 'a').replace('5', 's').replace('7', 't').replace('8', 'b')
+          .replace('q', 'k').replace('w', 'v').replace('[ ._-]', '');
+      }
+      function rude(n) {
+        let f = fold(n);
+        let d = f.replace('ı', 'i');
+        return d.matches('.*(o+r+o+s+p+u|o+r+s+p+u|o+r+o+s+b+u|s+i+k+t+i+r|s+i+k+e+r+i+m|s+i+k+e+y+i+m|a+m+c+i+k|a+m+i+n+a+k+o|y+a+r+a+k|y+a+r{2,}a+k|p+e+z+e+v+e+n+[kg]|k+a+h+p+e|g+a+v+a+t|g+o+t+v+e+r+e+n|y+a+v+s+a+k|f+u+c+k|n+i+g{2,}[ae]|f+a+g{2,}o+t|b+i+t+c+h|v+h+o+r+e|h+u+r+e+n+s+o+h+n|f+o+t+z+e|v+a+f{2,}a+n+c+u+l+o|c+a+r+a+l+h+o|p+u+t{2,}a+n+a|h+i+t+l+e+r|p+i+z+d|s+e+r+e+f+s+i+z|g+e+r+i+z+e+k+a+l+i|f+a+h+i+s+e|t+a+s+a+k|c+a+z{2,}o|p+u+t+a+i+n|p+o+r+n|п+и+з+д|х+у+[йеёя]|е+б+а+[нт]|б+л+я+д|с+у+к+а|м+у+д+а+к|п+и+д+[оа]+р|傻逼|操你|まんこ|ちんこ).*')
+          || f.matches('(.*[^aıiu])?s+i+k+(e+n|e+r|e+y|i+y|i+c|i+s|k+o|t+i|i+m).*')
+          || f.matches('(amk|ibne|ipne|cunt|sik|pust)')
+          || d.matches('(admin|administrator|moderator|yonetici|grove|groveteam|groveekibi|grovesupport|official|resmi)');
+      }
       function valid() {
         let d = request.resource.data;
         return week.matches('^[0-9]{4}-W[0-9]{2}$')
           && d.keys().hasOnly(['name', 'ms', 'trees', 'updatedAt', 'expireAt'])
           && d.name is string && d.name.size() >= 2 && d.name.size() <= 20
           && d.name.matches('^[\\p{L}\\p{N} ._-]{2,20}$')
-          && !d.name.lower().matches('.*(orospu|siktir|yarrak|pezevenk|amcik|aminakoy|fuck|nigger|faggot|hurensohn|vaffanculo|caralho|пизд|хуй).*')
+          && !rude(d.name)
           && d.ms is int && d.ms >= 0 && d.ms <= 403200000          // at most 16 h a day for a week
           && d.trees is int && d.trees >= 0 && d.trees <= 500
           && d.updatedAt == request.time

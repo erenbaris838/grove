@@ -140,6 +140,8 @@
     '.rk-list{list-style:none;margin:14px 0 0;padding:0;max-height:min(46vh,380px);overflow:auto}' +
     '.rk-list li{display:grid;grid-template-columns:2.2em 1fr auto;gap:8px;align-items:center;padding:9px 6px;border-bottom:1px solid var(--line);font-size:.92rem}' +
     '.rk-list li.me{background:color-mix(in srgb,var(--go) 12%,transparent);border-radius:10px}.rk-list .n{font-family:var(--font-digits);color:var(--muted);text-align:right}' +
+    '.rk-list .nm.hid{font-style:italic;color:var(--muted)}.rk-list .trees{color:var(--muted);font-size:.78rem;white-space:nowrap}' +
+    '.rk-place{margin:8px 0 0;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--go) 12%,transparent);font-size:.88rem}.rk-acts{display:flex;gap:6px;flex-wrap:wrap}' +
     '.rk-list .tm{font-family:var(--font-digits)}.rk-list li:nth-child(1) .n::before{content:"🥇"}.rk-list li:nth-child(2) .n::before{content:"🥈"}.rk-list li:nth-child(3) .n::before{content:"🥉"}' +
     '.rk-list li:nth-child(-n+3) .n{font-size:0}.rk-list li:nth-child(-n+3) .n::before{font-size:1.1rem}' +
     '.rk-form{display:flex;gap:8px;margin-top:12px}.rk-form input{flex:1;min-width:0;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit}' +
@@ -553,6 +555,7 @@
   function docName() { return 'projects/' + FB.projectId + '/databases/(default)/documents/lb/' + lb().week + '/players/' + S.x.lb.uid; }
   function lbSync() {
     if (!LB_ON || !S.x.lb.joined || lbState.busy) return Promise.resolve();
+    fixOwnName();
     var l = lb(); lbState.busy = true;
     var body = { writes: [{ update: { name: docName(), fields: { name: { stringValue: l.name }, ms: { integerValue: String(Math.floor(l.ms || 0)) }, trees: { integerValue: String(Math.min(500, ensureTrees())) }, expireAt: { timestampValue: new Date(Date.now() + 56 * 864e5).toISOString() } } },
       updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }] }] };
@@ -569,36 +572,96 @@
   function lbLoad() {
     if (!LB_ON) return;
     lbState.err = false;
+    var week = lb().week;
     var q = { structuredQuery: { from: [{ collectionId: 'players' }], orderBy: [{ field: { fieldPath: 'ms' }, direction: 'DESCENDING' }], limit: 25 } };
-    api('/lb/' + lb().week + ':runQuery', { method: 'POST', body: JSON.stringify(q) }).then(function (rows) {
+    api('/lb/' + week + ':runQuery', { method: 'POST', body: JSON.stringify(q) }).then(function (rows) {
       lbState.list = (rows || []).filter(function (r) { return r.document; }).map(function (r) {
-        var f = r.document.fields || {}; return { id: r.document.name.split('/').pop(), name: (f.name || {}).stringValue || '?', ms: +((f.ms || {}).integerValue || 0) };
+        var f = r.document.fields || {};
+        return { id: r.document.name.split('/').pop(), name: (f.name || {}).stringValue || '?', ms: +((f.ms || {}).integerValue || 0), trees: +((f.trees || {}).integerValue || 0) };
       });
+      lbState.place = 0;
+      var l = S.x.lb, mine = l.joined && lbState.list.some(function (r) { return r.id === l.uid; });
       renderRank();
+      // further down than the top 25: count who is ahead
+      if (l.joined && !mine && l.uid) {
+        var agg = { structuredAggregationQuery: { structuredQuery: { from: [{ collectionId: 'players' }], where: { fieldFilter: { field: { fieldPath: 'ms' }, op: 'GREATER_THAN', value: { integerValue: String(Math.floor(l.ms || 0)) } } } }, aggregations: [{ alias: 'c', count: {} }] } };
+        api('/lb/' + week + ':runAggregationQuery', { method: 'POST', body: JSON.stringify(agg) }).then(function (res) {
+          var af = (((res || [])[0] || {}).result || {}).aggregateFields || {}, c = af.c ? +af.c.integerValue : NaN;
+          if (c >= 0) { lbState.place = c + 1; renderRank(); }
+        }).catch(function () {});
+      }
     }).catch(function () { lbState.err = true; renderRank(); });
   }
   var rkSh = sheet('rankSheet');
   var NICK = /^[\p{L}\p{N} ._-]{2,20}$/u;
+  var M = window.GroveMod || { check: function () { return { bad: false }; }, review: function () { return Promise.resolve({ ok: true }); }, safeName: function (s) { return 'Grove ' + String(s).slice(0, 4); }, config: function () {} };
+  M.config({ project: FB.projectId, key: FB.apiKey });
+  function langCode() { return String(S.lang || document.documentElement.lang || 'en').slice(0, 2); }
+  function isBad(name) { return M.check(name).bad; }
+  window.__groveNickBad = isBad;
+  // names that are not suitable are shown as a friendly tree name to everyone (and never stored again)
+  function shownName(r) { return isBad(r.name) ? { text: M.safeName(r.id, langCode()), hidden: true } : { text: r.name, hidden: false }; }
+  // a nickname of our own that is not suitable (from an older version) is changed by itself
+  function fixOwnName() {
+    var l = S.x.lb;
+    if (!l.joined || !l.name || !isBad(l.name)) return false;
+    var nn = M.safeName(l.uid || l.name, langCode()); l.name = nn; lbState.dirty = true; A.save();
+    setTimeout(function () { A.toast(t('rankNickFixed', { n: nn }), 7000); }, 1500);
+    return true;
+  }
+  // tidy what someone typed, then check it with the rules (and the AI when it is on)
+  function vetNick(raw) {
+    var n = String(raw || '').trim().replace(/\s+/g, ' ');
+    if (!NICK.test(n)) return Promise.resolve({ ok: false, msg: t('rankNickBad') });
+    return M.review(n).then(function (r) { return r.ok ? { ok: true, name: n } : { ok: false, msg: t('rankNickRude') }; });
+  }
+  function weekLeft() {
+    var now = new Date(), d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    var day = d.getUTCDay() || 7; d.setUTCDate(d.getUTCDate() + 8 - day);   // next Monday 00:00 UTC
+    var ms = d - now, days = Math.floor(ms / 864e5), hrs = Math.floor(ms % 864e5 / 36e5);
+    try {
+      var f = function (n, u) { return new Intl.NumberFormat(A.locale(), { style: 'unit', unit: u, unitDisplay: 'short' }).format(n); };
+      return days > 0 ? f(days, 'day') + ' ' + f(hrs, 'hour') : A.fmtDur(ms);
+    } catch (e) { return A.fmtDur(ms); }
+  }
+  var renaming = false;
+  function nickForm(value, label, onName) {
+    var f = el('form', 'rk-form'), inp = el('input'); inp.maxLength = 20; inp.placeholder = t('rankNick'); inp.setAttribute('aria-label', t('rankNick')); inp.value = value || '';
+    inp.autocomplete = 'off'; inp.spellcheck = false;
+    f.appendChild(inp); var jb = btn(label, null, 'primary'); jb.type = 'submit'; f.appendChild(jb);
+    f.addEventListener('submit', function (e) {
+      e.preventDefault(); if (jb.disabled) return;
+      jb.disabled = true; var was = jb.textContent; jb.textContent = t('rankChecking');
+      vetNick(inp.value).then(function (r) {
+        jb.disabled = false; jb.textContent = was;
+        if (!r.ok) { A.toast(r.msg); inp.focus(); inp.select(); return; }
+        onName(r.name);
+      });
+    });
+    setTimeout(function () { if (!$('rankSheet').hidden) inp.focus(); }, 60);
+    return f;
+  }
+  var rkTimer = 0;
   function renderRank() {
     rkSh.innerHTML = '';
     var head = el('div', 'g-head'), left = el('div'), h2 = el('h2'); h2.textContent = t('rank'); left.appendChild(h2);
-    var sub = el('div', 'g-sub'); sub.textContent = t('rankWeek') + ' · ' + lb().week; left.appendChild(sub); head.appendChild(left);
+    var sub = el('div', 'g-sub'); sub.textContent = t('rankWeek') + ' · ' + t('rankEnds', { d: weekLeft() }); left.appendChild(sub); head.appendChild(left);
     if (LB_ON && S.x.lb.joined) head.appendChild(btn(t('rankRefresh'), function () { lbSync().then(lbLoad); }));
     rkSh.appendChild(head);
     if (!LB_ON) { var soon = el('p', 'rk-note'); soon.textContent = t('rankSoon'); rkSh.appendChild(soon); }
     else if (!S.x.lb.joined) {
-      var f = el('form', 'rk-form'), inp = el('input'); inp.maxLength = 20; inp.placeholder = t('rankNick'); inp.setAttribute('aria-label', t('rankNick')); inp.value = S.x.lb.name || '';
-      f.appendChild(inp); var jb = btn(t('rankJoin'), null, 'primary'); jb.type = 'submit'; f.appendChild(jb);
-      f.addEventListener('submit', function (e) {
-        e.preventDefault(); var n = inp.value.trim().replace(/\s+/g, ' ');
-        if (!NICK.test(n)) { A.toast(t('rankNickBad')); return; }
-        if (isBad(n)) { A.toast(t('rankNickRude')); return; }
+      rkSh.appendChild(nickForm(S.x.lb.name || '', t('rankJoin'), function (n) {
         var l = lb(); l.name = n; l.joined = true; l.ms = 0; lbState.dirty = true; A.save();
         lbSync().then(function () { A.toast(t('rankJoined')); lbLoad(); }).catch(function () { A.toast(t('rankErr')); });
         renderRank();
-      });
-      rkSh.appendChild(f);
+      }));
       var pv = el('p', 'rk-note'); pv.textContent = t('rankPrivacy'); rkSh.appendChild(pv);
+    } else if (renaming) {
+      rkSh.appendChild(nickForm(S.x.lb.name, t('rankSave'), function (n) {
+        var l = S.x.lb; renaming = false; l.name = n; lbState.dirty = true; A.save();
+        lbSync().then(function () { A.toast(t('rankSaved')); lbLoad(); });
+        renderRank();
+      }));
     }
     if (LB_ON) {
       if (lbState.err) { var er = el('p', 'rk-note'); er.textContent = t('rankErr'); rkSh.appendChild(er); }
@@ -606,23 +669,36 @@
         if (!lbState.list.length) { var em = el('p', 'rk-note'); em.textContent = t('rankEmpty'); rkSh.appendChild(em); }
         var ol = el('ol', 'rk-list');
         lbState.list.forEach(function (r, i) {
-          var li = el('li', r.id === S.x.lb.uid ? 'me' : ''), n = el('span', 'n'), nm = el('span'), tm = el('span', 'tm');
-          n.textContent = (i + 1); nm.textContent = r.name + (r.id === S.x.lb.uid ? ' (' + t('rankYou') + ')' : ''); tm.textContent = A.fmtDur(r.ms);
+          var me = r.id === S.x.lb.uid, sn = me ? { text: S.x.lb.name || r.name, hidden: false } : shownName(r);
+          var li = el('li', me ? 'me' : ''), n = el('span', 'n'), nm = el('span', 'nm' + (sn.hidden ? ' hid' : '')), tm = el('span', 'tm');
+          n.textContent = (i + 1);
+          nm.textContent = sn.text + (me ? ' (' + t('rankYou') + ')' : '');
+          if (sn.hidden) nm.title = t('rankHidden');
+          if (r.trees > 0) { var tr = el('small', 'trees'); tr.textContent = ' 🌳' + r.trees; nm.appendChild(tr); }
+          tm.textContent = A.fmtDur(r.ms);
           li.appendChild(n); li.appendChild(nm); li.appendChild(tm); ol.appendChild(li);
         });
         rkSh.appendChild(ol);
+        if (lbState.place > 0) { var pl = el('p', 'rk-place'); pl.textContent = t('rankPlace', { n: lbState.place }) + ' · ' + (S.x.lb.name || '') + ' · ' + A.fmtDur(lb().ms || 0); rkSh.appendChild(pl); }
       }
     }
-    var info = el('p', 'rk-note'); info.textContent = t('rankInfo'); rkSh.appendChild(info);
-    var act = el('div', 'sheet-actions');
-    if (LB_ON && S.x.lb.joined) act.appendChild(btn(t('rankLeave'), function () {
-      var l = S.x.lb, w = lb().week;
-      var all = (l.weeks || []).concat([w]).filter(function (x, i, arr) { return arr.indexOf(x) === i; });   // remove every week this device has posted
-      Promise.all(all.map(function (wk) { return api('/lb/' + wk + '/players/' + l.uid, { method: 'DELETE' }).catch(function () {}); }))
-        .then(function () { l.joined = false; l.ms = 0; l.weeks = []; A.save(); A.toast(t('rankLeft')); lbLoad(); renderRank(); });
-    })); else act.appendChild(el('span'));
+    var info = el('p', 'rk-note'); info.textContent = t('rankInfo') + ' ' + t('rankMod'); rkSh.appendChild(info);
+    var act = el('div', 'sheet-actions'), lefts = el('div', 'rk-acts');
+    if (LB_ON && S.x.lb.joined) {
+      if (!renaming) lefts.appendChild(btn(t('rankRename'), function () { renaming = true; renderRank(); }));
+      lefts.appendChild(btn(t('rankLeave'), function () {
+        var l = S.x.lb, w = lb().week;
+        var all = (l.weeks || []).concat([w]).filter(function (x, i, arr) { return arr.indexOf(x) === i; });   // remove every week this device has posted
+        Promise.all(all.map(function (wk) { return api('/lb/' + wk + '/players/' + l.uid, { method: 'DELETE' }).catch(function () {}); }))
+          .then(function () { l.joined = false; l.ms = 0; l.weeks = []; renaming = false; A.save(); A.toast(t('rankLeft')); lbLoad(); renderRank(); });
+      }));
+    }
+    act.appendChild(lefts);
     act.appendChild(btn(t('close'), function () { $('rankSheet').hidden = true; }));
     rkSh.appendChild(act);
+    // while it is open the list refreshes itself every minute
+    clearTimeout(rkTimer);
+    rkTimer = setTimeout(function () { if (!$('rankSheet').hidden && !renaming && document.visibilityState === 'visible') lbLoad(); }, 60000);
   }
   var rankBtn = el('button', 'act-btn', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM17 6h3a3 3 0 0 1-3 4M7 6H4a3 3 0 0 0 3 4"></path></svg><span></span>');
   rankBtn.type = 'button'; rankBtn.id = 'rankBtn';
@@ -735,24 +811,6 @@
   document.addEventListener('grove:lang', applyText2);
   applyText2();
 
-  // ---------------------------------------------------------------- nickname filter (also enforced by the server rules)
-  var BAD_SUB = ['orospu', 'siktir', 'sikerim', 'sikeyim', 'sikis', 'yarrak', 'pezevenk', 'kahpe', 'gavat', 'amcik', 'aminako', 'aminakoy', 'ananisik', 'anasinisik', 'gotveren', 'kaltak', 'serefsiz', 'yavsak', 'gerizekali', 'fuck', 'bitch', 'nigger', 'nigga', 'faggot', 'whore', 'slut', 'asshole', 'pussy', 'bastard', 'motherf', 'retard', 'rapist', 'hitler', 'scheisse', 'arschloch', 'hurensohn', 'fotze', 'wichser', 'schlampe', 'missgeburt', 'mierda', 'cabron', 'pendejo', 'gilipollas', 'maricon', 'chinga', 'putain', 'salope', 'connard', 'connasse', 'encule', 'cazzo', 'stronzo', 'vaffanculo', 'puttana', 'frocio', 'minchia', 'caralho', 'buceta', 'arrombado', 'хуй', 'хуе', 'хуё', 'пизд', 'ебат', 'ебан', 'ебал', 'бляд', 'мудак', 'пидор', 'пидар', 'залуп', 'гандон', 'まんこ', 'ちんこ', '死ね', '操你', '傻逼', '他妈', '妈的', '屄', '鸡巴'];
-  var BAD_TOKEN = ['ibne', 'nazi', 'shit', 'cunt', 'сука', 'sik', 'sikik', 'am', 'amk', 'aq', 'oc', 'pic', 'got', 'puta', 'puto', 'merde', 'porra', 'foda', 'viado', 'troia', 'verga', 'cono', 'nique', 'batard', 'dick', 'cock', 'fag', 'cum', 'tits', 'ass', 'admin', 'moderator', 'yonetici'];
-  var LEET = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '@': 'a', '$': 's', '!': 'i' };
-  var TRMAP = { 'ı': 'i', 'İ': 'i', 'ğ': 'g', 'ü': 'u', 'ş': 's', 'ö': 'o', 'ç': 'c', 'â': 'a', 'î': 'i', 'û': 'u', 'ñ': 'n', 'ß': 'ss' };
-  function normNick(s) {
-    s = String(s).toLowerCase().replace(/[ıİğüşöçâîûñß]/g, function (c) { return TRMAP[c] || c; });
-    s = s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[0134578@$!]/g, function (c) { return LEET[c] || c; });
-    return s;
-  }
-  function isBad(name) {
-    var n = normNick(name), tokens = n.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-    var joined = tokens.join('').replace(/(.)\1+/g, '$1'), joinedRaw = tokens.join('');
-    if (BAD_SUB.some(function (w) { var ww = w.replace(/(.)\1+/g, '$1'); return joined.indexOf(ww) >= 0 || joinedRaw.indexOf(w) >= 0; })) return true;
-    return tokens.some(function (tk) { var c = tk.replace(/(.)\1+/g, '$1'); return BAD_TOKEN.indexOf(tk) >= 0 || BAD_TOKEN.indexOf(c) >= 0; });
-  }
-  window.__groveNickBad = isBad;
-
   // ---------------------------------------------------------------- history calendar (inside Statistics)
   var X3 = {
     en: { hist: 'History', histMonth: 'This month: {d}', histNone: 'No focus time on this day.', histPick: 'Pick a day to see its details.', histPrev: 'Previous month', histNext: 'Next month', histPomos: { one: '{n} pomodoro', other: '{n} pomodoros' } },
@@ -834,6 +892,89 @@
     var go = function () { Object.keys(PHOTOS).forEach(function (k) { var u = photoUrl(k); if (prefetched[u]) return; prefetched[u] = 1; var im = new Image(); im.crossOrigin = 'anonymous'; im.referrerPolicy = 'no-referrer'; try { im.fetchPriority = 'low'; } catch (e) {} im.src = u; }); };
     if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 1500 }); else setTimeout(go, 300);
   });
+
+  // ---------------------------------------------------------------- 1.5: nickname moderation strings, presets, mini timer
+  var X5 = {
+    en: { whatsNew: 'New in Grove: quick Pomodoro presets, a mini timer that stays on top, and a friendlier leaderboard 🌱', rankNickFixed: 'Your nickname wasn’t suitable, so it is now “{n}”.', rankChecking: 'Checking…', rankRename: 'Change nickname', rankSave: 'Save', rankHidden: 'This nickname was hidden because it wasn’t suitable.', rankPlace: 'Your place: #{n}', rankEnds: 'ends in {d}', rankMod: 'Nicknames are checked automatically and unsuitable ones are hidden.', rankSaved: 'Nickname saved.', presets: 'Quick presets', mini: 'Mini timer', miniTip: 'Keep a small timer on top of your other windows' },
+    tr: { whatsNew: 'Grove’da yeni: hazır Pomodoro süreleri, her zaman üstte duran mini sayaç ve daha temiz bir sıralama 🌱', rankNickFixed: 'Takma adın uygun olmadığı için “{n}” olarak değiştirildi.', rankChecking: 'Kontrol ediliyor…', rankRename: 'Takma adı değiştir', rankSave: 'Kaydet', rankHidden: 'Bu takma ad uygun olmadığı için gizlendi.', rankPlace: 'Senin sıran: {n}.', rankEnds: '{d} sonra biter', rankMod: 'Takma adlar otomatik kontrol edilir, uygun olmayanlar gizlenir.', rankSaved: 'Takma ad kaydedildi.', presets: 'Hazır süreler', mini: 'Mini sayaç', miniTip: 'Küçük bir sayacı diğer pencerelerin üstünde tut' },
+    de: { whatsNew: 'Neu in Grove: Pomodoro-Schnellauswahl, ein Mini-Timer, der immer oben bleibt, und eine freundlichere Rangliste 🌱', rankNickFixed: 'Dein Spitzname war nicht passend und heißt jetzt „{n}“.', rankChecking: 'Wird geprüft …', rankRename: 'Spitznamen ändern', rankSave: 'Speichern', rankHidden: 'Dieser Spitzname wurde ausgeblendet, weil er nicht passend war.', rankPlace: 'Dein Platz: {n}.', rankEnds: 'endet in {d}', rankMod: 'Spitznamen werden automatisch geprüft, unpassende werden ausgeblendet.', rankSaved: 'Spitzname gespeichert.', presets: 'Schnellauswahl', mini: 'Mini-Timer', miniTip: 'Einen kleinen Timer über deinen anderen Fenstern anzeigen' },
+    es: { whatsNew: 'Novedades en Grove: ajustes rápidos de Pomodoro, un mini temporizador siempre visible y una clasificación más amable 🌱', rankNickFixed: 'Tu apodo no era adecuado, así que ahora es «{n}».', rankChecking: 'Comprobando…', rankRename: 'Cambiar apodo', rankSave: 'Guardar', rankHidden: 'Este apodo se ocultó porque no era adecuado.', rankPlace: 'Tu puesto: {n}.º', rankEnds: 'termina en {d}', rankMod: 'Los apodos se revisan automáticamente y los inadecuados se ocultan.', rankSaved: 'Apodo guardado.', presets: 'Ajustes rápidos', mini: 'Mini temporizador', miniTip: 'Mantén un temporizador pequeño sobre tus otras ventanas' },
+    fr: { whatsNew: 'Nouveau dans Grove : préréglages Pomodoro, un mini minuteur toujours au premier plan et un classement plus sain 🌱', rankNickFixed: 'Ton pseudo n’était pas approprié, il devient « {n} ».', rankChecking: 'Vérification…', rankRename: 'Changer de pseudo', rankSave: 'Enregistrer', rankHidden: 'Ce pseudo a été masqué car il n’était pas approprié.', rankPlace: 'Ta place : {n}ᵉ', rankEnds: 'se termine dans {d}', rankMod: 'Les pseudos sont vérifiés automatiquement et ceux qui ne conviennent pas sont masqués.', rankSaved: 'Pseudo enregistré.', presets: 'Préréglages', mini: 'Mini minuteur', miniTip: 'Garder un petit minuteur au-dessus de tes autres fenêtres' },
+    it: { whatsNew: 'Novità in Grove: preimpostazioni Pomodoro, un mini timer sempre in primo piano e una classifica più pulita 🌱', rankNickFixed: 'Il tuo soprannome non era adatto, ora è «{n}».', rankChecking: 'Controllo…', rankRename: 'Cambia soprannome', rankSave: 'Salva', rankHidden: 'Questo soprannome è stato nascosto perché non era adatto.', rankPlace: 'La tua posizione: {n}ª', rankEnds: 'termina tra {d}', rankMod: 'I soprannomi vengono controllati automaticamente e quelli non adatti vengono nascosti.', rankSaved: 'Soprannome salvato.', presets: 'Preimpostazioni', mini: 'Mini timer', miniTip: 'Tieni un piccolo timer sopra le altre finestre' },
+    pt: { whatsNew: 'Novo no Grove: predefinições de Pomodoro, um mini timer sempre visível e um ranking mais saudável 🌱', rankNickFixed: 'Seu apelido não era adequado, então agora é “{n}”.', rankChecking: 'Verificando…', rankRename: 'Mudar apelido', rankSave: 'Salvar', rankHidden: 'Este apelido foi ocultado porque não era adequado.', rankPlace: 'Sua posição: {n}º', rankEnds: 'termina em {d}', rankMod: 'Os apelidos são verificados automaticamente e os inadequados são ocultados.', rankSaved: 'Apelido salvo.', presets: 'Predefinições', mini: 'Mini timer', miniTip: 'Mantenha um timer pequeno sobre as outras janelas' },
+    ru: { whatsNew: 'Новое в Grove: быстрые настройки Pomodoro, мини-таймер поверх окон и более дружелюбная таблица лидеров 🌱', rankNickFixed: 'Ваш ник был неуместным, теперь он «{n}».', rankChecking: 'Проверка…', rankRename: 'Сменить ник', rankSave: 'Сохранить', rankHidden: 'Этот ник скрыт, потому что он неуместен.', rankPlace: 'Ваше место: {n}', rankEnds: 'закончится через {d}', rankMod: 'Ники проверяются автоматически, неуместные скрываются.', rankSaved: 'Ник сохранён.', presets: 'Быстрый выбор', mini: 'Мини-таймер', miniTip: 'Небольшой таймер поверх других окон' },
+    ja: { whatsNew: 'Grove の新機能: ポモドーロのクイック設定、常に手前に表示されるミニタイマー、より安心なランキング 🌱', rankNickFixed: 'ニックネームが不適切だったため「{n}」に変更しました。', rankChecking: '確認中…', rankRename: 'ニックネームを変更', rankSave: '保存', rankHidden: '不適切なため、このニックネームは非表示になっています。', rankPlace: 'あなたの順位: {n}位', rankEnds: '残り {d}', rankMod: 'ニックネームは自動でチェックされ、不適切なものは非表示になります。', rankSaved: 'ニックネームを保存しました。', presets: 'クイック設定', mini: 'ミニタイマー', miniTip: '小さなタイマーを他のウィンドウの上に表示' },
+    zh: { whatsNew: 'Grove 新功能：番茄钟快速预设、始终置顶的迷你计时器，以及更友好的排行榜 🌱', rankNickFixed: '你的昵称不合适，已改为“{n}”。', rankChecking: '正在检查…', rankRename: '修改昵称', rankSave: '保存', rankHidden: '这个昵称不合适，已被隐藏。', rankPlace: '你的名次：第 {n} 名', rankEnds: '{d}后结束', rankMod: '昵称会自动检查，不合适的会被隐藏。', rankSaved: '昵称已保存。', presets: '快速预设', mini: '迷你计时器', miniTip: '让小计时器显示在其他窗口上方' }
+  };
+  Object.keys(X5).forEach(function (c) { if (LANGS[c]) Object.keys(X5[c]).forEach(function (k) { LANGS[c][k] = X5[c][k]; }); });
+
+  document.head.appendChild(el('style', null,
+    '.presets{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;align-items:center;margin:-4px 0 0}.presets .lbl{font-size:.78rem;color:var(--muted);font-weight:600;margin-right:2px}' +
+    '.presets button{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:999px;padding:5px 11px;font:inherit;font-size:.8rem;font-weight:600;cursor:pointer;font-variant-numeric:tabular-nums}' +
+    '.presets button[aria-pressed="true"]{background:var(--go);color:var(--go-fg);border-color:transparent}' +
+    /* the action buttons stay in sight at the bottom of the side panel on big screens */
+    '@media (min-width:901px){.garden .garden-actions{position:sticky;bottom:-16px;margin:0 -16px -16px;padding:10px 16px 16px;background:linear-gradient(to bottom,transparent,var(--panel) 14px);z-index:2}}'));
+
+  // ready-made Pomodoro lengths
+  var PRESETS = [[25, 5, 15], [50, 10, 20], [90, 20, 30]];
+  var pr = el('div', 'presets'), prL = el('span', 'lbl'); pr.appendChild(prL);
+  PRESETS.forEach(function (p) {
+    var b = el('button'); b.type = 'button'; b.textContent = p[0] + ' / ' + p[1];
+    b.addEventListener('click', function () {
+      S.settings.focus = p[0]; S.settings.short = p[1]; S.settings.long = p[2]; A.save();
+      if (!S.pomo.running) A.setMode(S.pomo.mode);
+      else ['focus', 'short', 'long'].forEach(function (k) { var o = $('set-' + k); if (o) o.textContent = S.settings[k]; });
+      renderPresets();
+    });
+    pr.appendChild(b);
+  });
+  var pomoSet = document.querySelector('.pomo-set');
+  if (pomoSet) pomoSet.parentNode.insertBefore(pr, pomoSet.nextSibling);
+  function renderPresets() {
+    prL.textContent = t('presets');
+    pr.querySelectorAll('button').forEach(function (b, i) { var p = PRESETS[i]; b.setAttribute('aria-pressed', S.settings.focus === p[0] && S.settings.short === p[1] && S.settings.long === p[2] ? 'true' : 'false'); });
+  }
+  document.querySelectorAll('.pomo-set .stepper').forEach(function (st) { st.addEventListener('click', function () { setTimeout(renderPresets, 0); }); });
+
+  // a small always-on-top timer window (Chrome and Edge on computers)
+  var pipWin = null, pipTimer = 0;
+  var pipOK = 'documentPictureInPicture' in window && !matchMedia('(pointer: coarse)').matches;
+  var pipBtn = el('button', 'icon-btn', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"></rect><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor" stroke="none"></rect></svg>');
+  pipBtn.type = 'button'; pipBtn.id = 'pipBtn'; pipBtn.hidden = !pipOK;
+  var fsBtn = $('fsBtn') || document.querySelector('.tools .icon-btn:last-child');
+  if (fsBtn && fsBtn.parentNode) fsBtn.parentNode.insertBefore(pipBtn, fsBtn); else document.querySelector('.tools').appendChild(pipBtn);
+  function pipState() {
+    var pomo = S.tab === 'pomo', run = pomo ? S.pomo.running : S.sw.running;
+    var ms = pomo ? A.pomoLeft() : A.swElapsed();
+    var label = pomo ? t({ focus: 'mFocus', short: 'mShort', long: 'mLong' }[S.pomo.mode] || 'mFocus') : t('tabSw');
+    return { txt: A.fmtClock(ms), label: label, run: run, pomo: pomo };
+  }
+  function openPip() {
+    if (pipWin) { try { pipWin.close(); } catch (e) {} pipWin = null; return; }
+    window.documentPictureInPicture.requestWindow({ width: 260, height: 150 }).then(function (w) {
+      pipWin = w;
+      var cs = getComputedStyle(document.documentElement), v = function (n) { return cs.getPropertyValue(n).trim(); };
+      var st = w.document.createElement('style');
+      st.textContent = 'html,body{margin:0;height:100%}body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:' + (v('--bg') || '#f2f4f2') + ';color:' + (v('--fg') || '#111') + ';font-family:' + (v('--font-ui') || 'system-ui,sans-serif') + ';user-select:none}' +
+        '.l{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;opacity:.7}.tm{font-family:' + (v('--font-digits') || 'ui-monospace,monospace') + ';font-size:44px;font-weight:400;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1}' +
+        'button{border:0;border-radius:999px;padding:7px 22px;font:inherit;font-weight:700;font-size:14px;cursor:pointer;background:' + (v('--go') || '#1f6e57') + ';color:' + (v('--go-fg') || '#fff') + '}button.stop{background:' + (v('--stop') || '#c0563f') + '}';
+      // the app's own fonts, with full addresses (the little window has no base address)
+      var ff = ''; document.querySelectorAll('style').forEach(function (x) { (x.textContent.match(/@font-face\s*\{[^}]*\}/g) || []).forEach(function (r) { ff += r.replace(/url\("([^"]+)"\)/g, function (m, u) { return 'url("' + new URL(u, location.href).href + '")'; }); }); });
+      st.textContent = ff + st.textContent;
+      w.document.head.appendChild(st); w.document.title = 'Grove';
+      var lab = w.document.createElement('div'), tm = w.document.createElement('div'), b = w.document.createElement('button');
+      lab.className = 'l'; tm.className = 'tm'; w.document.body.appendChild(lab); w.document.body.appendChild(tm); w.document.body.appendChild(b);
+      b.addEventListener('click', function () { if (S.tab === 'pomo') A.pomoToggle(); else A.swToggle(); paint(); });
+      function paint() { var p = pipState(); tm.textContent = p.txt; lab.textContent = p.label; b.textContent = p.run ? t('pause') : t('start'); b.className = p.run ? 'stop' : ''; }
+      paint(); pipTimer = setInterval(paint, 250);
+      w.addEventListener('pagehide', function () { clearInterval(pipTimer); pipWin = null; });
+    }).catch(function () {});
+  }
+  pipBtn.addEventListener('click', openPip);
+  function applyText5() { pipBtn.title = t('mini') + ' — ' + t('miniTip'); pipBtn.setAttribute('aria-label', t('mini')); renderPresets(); if (!$('rankSheet').hidden) renderRank(); }
+  document.addEventListener('grove:lang', applyText5);
+  applyText5();
+  fixOwnName();
 
   // ---------------------------------------------------------------- boot
   applyText(); renderScene(); renderGameBtn(); markCurStepper();
