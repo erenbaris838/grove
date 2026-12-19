@@ -160,7 +160,7 @@
   }
 
   // ---------------------------------------------------------------- AI review (Gemini through Firebase AI Logic)
-  var AI = { project: '', key: '', models: ['gemini-2.5-flash-lite', 'gemini-2.5-flash'], off: false };
+  var AI = { project: '', key: '', models: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'], off: false };
   var CACHE_KEY = 'grove-mod-ai';
   function cache() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}') || {}; } catch (e) { return {}; } }
   function remember(k, v) { try { var c = cache(); c[k] = v; var keys = Object.keys(c); if (keys.length > 300) delete c[keys[0]]; localStorage.setItem(CACHE_KEY, JSON.stringify(c)); } catch (e) {} }
@@ -169,8 +169,8 @@
     var c = cache(); return !(c._offUntil && c._offUntil > Date.now());
   }
   var PROMPT = 'You moderate nicknames on the public weekly leaderboard of Grove, a focus timer used by students and workers of all ages in many languages. ' +
-    'Decide whether the nickname is acceptable. Reject it if, in any language or spelling (look-alike letters, numbers for letters, spaces, dots, suffixes, abbreviations, reversed words), it contains or clearly hints at: swear words or vulgar words, sexual content, insults aimed at someone, slurs or hate, violence or self-harm, drugs, extremist names or symbols, a real public figure, or pretends to be staff (admin, moderator, Grove team). ' +
-    'Accept ordinary names, usernames, words and harmless jokes; do not reject a name just because a short harmless part looks like a bad word (for example Işık, Aşkım, Klasik, Kamil, Scunthorpe, Amine). ' +
+    'Decide whether the nickname is acceptable. Reject it if, in any language or spelling (look-alike letters, numbers for letters, spaces, dots, suffixes, abbreviations, reversed words), it contains or clearly hints at: swear words or vulgar words, sexual content, insults aimed at someone, slurs or hate, violence or self-harm, drugs, extremist names or symbols, or pretends to be staff (admin, moderator, Grove team). ' +
+    'Accept ordinary names, usernames, words, famous names and harmless jokes; do not reject a name just because a short harmless part looks like a bad word (for example Işık, Aşkım, Klasik, Kamil, Scunthorpe, Amine). ' +
     'Answer only with JSON: {"ok": true} or {"ok": false}.';
   function aiCheck(name) {
     if (!aiAvailable()) return Promise.resolve(null);
@@ -179,7 +179,7 @@
     var body = JSON.stringify({
       systemInstruction: { parts: [{ text: PROMPT }] },
       contents: [{ role: 'user', parts: [{ text: 'Nickname: ' + JSON.stringify(String(name).slice(0, 40)) }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 20, responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } }, required: ['ok'] } }
+      generationConfig: { temperature: 0, maxOutputTokens: 64, responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } }, required: ['ok'] } }
     });
     function tryModel(i) {
       if (i >= AI.models.length) return Promise.resolve(null);
